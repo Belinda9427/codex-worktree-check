@@ -1,0 +1,18 @@
+{
+  "name": "codex-worktree-check",
+  "version": "1.0.0",
+  "description": "Claude Code SessionStart hook that reports files the Codex desktop app left in its worktrees, plus a read-only --verify report of which worktrees are safe to delete.",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/codex-worktree-check.test.js",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7.0.2"
+  }
+}
