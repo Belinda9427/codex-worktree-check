@@ -738,11 +738,12 @@ function worker(opts, deadline) {
   // Synchronous: a line is in the pipe before the next worktree is touched (which may hang).
   const emit = (o) => { const b = Buffer.from(JSON.stringify(o) + '\n'); for (let k = 0; k < b.length;) k += fs.writeSync(1, b, k); };
   if (!fs.existsSync(opts.root)) { emit({ kind: 'found', missing: true, worktrees: [], orphans: [] }); return; }
-  const old = gitTooOld(Date.now() + GIT_TIMEOUT); // own limit: the parent still ends the run on time
-  if (old) { emit({ kind: 'found', gitTooOld: old, worktrees: [], orphans: [] }); return; }
+  // Listing needs no Git, so it goes out first: if Git then hangs, the parent can still name what was not checked.
   let { worktrees, orphans } = findWorktrees(opts.root);
   if (opts.target) { worktrees = worktrees.filter((w) => samePath(w, /** @type {string} */ (opts.target))); orphans = []; }
   emit({ kind: 'found', worktrees, orphans });
+  const old = gitTooOld(Date.now() + GIT_TIMEOUT); // own limit: the parent still ends the run on time
+  if (old) { emit({ kind: 'found', gitTooOld: old, worktrees, orphans }); return; } // the parent keeps the last 'found'
   const sessionsDir = path.join(path.dirname(opts.root), 'sessions');
   const scanActivity = () => recentCodexActivity(sessionsDir, deadline);
   for (const wt of worktrees) {
