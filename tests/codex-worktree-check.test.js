@@ -921,6 +921,75 @@ test('核验：主目录后来改了已收录的文件、工作树没动，可�
   assert.match(verify(path.join(base, 'worktrees')), /可以删：/);
 });
 
+// The main checkout has moved on. Only the old commit can prove the file is recoverable.
+const lfText = '第一行\n\nlast line';
+const crlfText = '第一行\r\n\r\nlast line';
+function eolWorktree(name, explicit = false, original = lfText) {
+  const s = setup(name);
+  const attrs = path.join(s.main, '.git', 'info', 'attributes');
+  write(path.join(s.main, 'README.md'), original);
+  git(s.main, 'commit', '-q', '-am', 'old text');
+  const auto = explicit ? 'false' : 'true';
+  git(s.main, 'config', 'core.autocrlf', auto);
+  write(attrs, '.gitignore -text\n' + (explicit ? 'README.md text eol=crlf\n' : ''));
+  const wt = path.join(s.root, 'eol', '项目 A');
+  git(s.main, '-c', 'core.autocrlf=' + auto, 'worktree', 'add', '-q', '--detach', wt);
+  write(path.join(s.main, 'README.md'), 'new text\n');
+  git(s.main, 'commit', '-q', '-am', 'main moved');
+  ageAll(wt, 3);
+  sessions(s.base);
+  return { ...s, wt, attrs, file: path.join(wt, 'README.md') };
+}
+
+for (const explicit of [false, true]) {
+  test('核验换行：' + (explicit ? 'text eol=crlf' : 'core.autocrlf=true') + ' 检出的 CRLF 可由旧提交还原', () => {
+    const { main, root, wt, file } = eolWorktree('crlf-' + explicit, explicit);
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), crlfText);
+    assert.strictEqual(git(wt, 'show', 'HEAD:README.md'), lfText);
+    const report = verify(root);
+    assert.match(report, /可以删：/);
+    assert.match(report, /1 个文件.*LF.*CRLF/);
+    untouched(main, wt);
+  });
+}
+
+test('核验换行：Git 将 on 视为开启自动转换', () => {
+  const { main, root, wt, file } = eolWorktree('crlf-on');
+  git(main, 'config', 'core.autocrlf', 'on');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), crlfText);
+  assert.match(verify(root), /可以删：.*1 个文件.*LF.*CRLF/);
+  untouched(main, wt);
+});
+
+// Hide changes from status so the per-file proof, not Git's "clean" flag, must reject them.
+for (const [name, text, rule] of [
+  ['正文变化', '另一行\r\n\r\nlast line', ''],
+  ['混合换行', '第一行\n\r\nlast line', ''],
+  ['末尾多换行', crlfText + '\r\n', ''],
+  ['关闭自动转换', crlfText, 'off'],
+  ['仅提交时转换', crlfText, 'input'],
+  ['指定 LF', crlfText, 'text eol=lf'],
+  ['按二进制处理', crlfText, '-text'],
+  ['带 ident', crlfText, 'ident'],
+  ['带编码转换', crlfText, 'working-tree-encoding=UTF-8'],
+  ['带过滤器', crlfText, 'filter=custom'],
+  ['过滤器名与关闭标记相同', crlfText, 'filter=unset'],
+  ['含空字节', crlfText + '\0', 'text eol=crlf'],
+]) {
+  test('核验换行：' + name + '，不能删', () => {
+    const { main, root, wt, attrs, file } = eolWorktree('unsafe-eol', false, lfText + (name === '含空字节' ? '\0' : ''));
+    git(wt, 'update-index', '--assume-unchanged', 'README.md');
+    if (rule === 'off' || rule === 'input') git(main, 'config', 'core.autocrlf', rule);
+    else if (rule) write(attrs, '.gitignore -text\nREADME.md ' + rule + '\n');
+    write(file, text);
+    ageAll(wt, 3);
+    const report = verify(root);
+    assert.match(report, /不能删：README\.md 和提交里的版本不一样/);
+    assert.doesNotMatch(report, /可以删：/);
+    untouched(main, wt);
+  });
+}
+
 test('核验：Git 转换后才和提交一样（ident 收起了只在这里的内容），不能删', () => {
   const s = setup('ident');
   write(path.join(s.main, '.git', 'info', 'attributes'), 'id.txt ident\n');

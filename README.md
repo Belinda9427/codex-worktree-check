@@ -46,10 +46,14 @@ node ~/.claude/hooks/codex-worktree-check.js --verify
 
 ## 「可以删」要证明什么
 
-要逐个证明工作树里的**每一个文件**在别处都有一模一样的一份。只要有一个证明不了，结论就是「不能删」，并写出是哪个文件。「别处」只认两个地方：
+要逐个证明工作树里的**每一个文件**都能从主目录或 Git 提交中原样还原。只要有一个证明不了，结论就是「不能删」，并写出是哪个文件。
 
 - 主目录同一路径下有字节完全相同的文件。这份文件必须是真文件，不在工作树里，也不在工作树的 Git 登记文件夹里（不能是链接过去的）；
-- 文件在磁盘上的原始字节，和 Git 现在从对象库里读出来的、提交里同一路径的内容逐字节一致（用 `git cat-file --batch` 读出来比：不看索引上的标记，不经过 Git 的过滤器、`ident` 和换行转换；对象库里读不出来就不认）。这个提交还必须能从工作树以外的分支、远端分支或标签到达，并且工作树的 HEAD 操作记录里只出现过这一个提交；登记文件夹里的 `FETCH_HEAD`、`ORIG_HEAD` 记着的提交，也都要能从分支、远端分支或标签到达。
+- 用 `git cat-file --batch` 读出当前提交中同一路径的原文，和磁盘文件逐字节比较。原文读不出来就不认。原文与磁盘文件不同时，只允许下述可验证的换行转换。
+
+**Git 自动换行**。仅当 Git 识别出提交为 LF、磁盘为 CRLF，且 `core.autocrlf=true` 或文件的 `eol=crlf` 规则要求这样检出时，检查器才尝试在提交原文的每个 LF 前加一个 CR。还原结果必须和磁盘文件逐字节一致，报告会列明这样核对的文件数。混合换行、二进制文件、原文含空字节或回车的文件都不走这条规则。Git 报告过滤器、`ident` 或编码属性时，也只认原始字节相同，因为属性值 `unset` 和明确关闭属性在查询结果中无法区分。主目录的比对仍要求原始字节完全一致。
+
+这个提交还必须能从工作树以外的分支、远端分支或标签到达，并且工作树的 HEAD 操作记录里只出现过这一个提交；登记文件夹里的 `FETCH_HEAD`、`ORIG_HEAD` 记着的提交，也都要能从分支、远端分支或标签到达。
 
 主目录那份必须是另一个文件：按文件身份（设备号加文件编号）比，它不能是工作树或 Git 登记文件夹里任何一个文件的链接、联接、硬链接或挂载。
 
@@ -121,7 +125,7 @@ npm test
 For people who use both Claude Code and the Codex desktop app. In "worktree" mode, Codex checks the project out under `~/.codex/worktrees/<id>/<repo>`, so anything it writes there stays outside your project (on Windows, on the C drive). The script has two read-only modes:
 
 - **SessionStart hook (default)**: lists files not yet copied back to the main checkout, branch-only commits, and broken or orphaned worktrees. Silent when there is nothing to recover.
-- **`--verify [<worktree>]`**: for disk cleanup. Per worktree, says whether deleting it would lose anything, why, and its size; for deletable ones it prints ready-to-run commands to re-check that one worktree and to delete it. It never deletes. "Can delete" requires proof that every file exists elsewhere: byte-identical in the main checkout as a different file (by device and inode, so not a link, hard link or mount of anything about to be deleted), or raw bytes identical to the blob Git reads back for that path in HEAD (`cat-file --batch`), where HEAD is reachable from outside the worktree and is the only commit in the worktree's HEAD reflog, and any commit in its FETCH_HEAD or ORIG_HEAD is reachable from a branch or tag. Links or mount points anywhere in the worktree or its admin folder, unknown files in the admin folder, nested repos, staged changes, unfinished merges or rebases, locks, alternate data streams on files or folders, or Codex activity in the last two hours all block it.
+- **`--verify [<worktree>]`**: for disk cleanup. Per worktree, says whether deleting it would lose anything, why, and its size; for deletable ones it prints ready-to-run commands to re-check that one worktree and to delete it. It never deletes. "Can delete" requires proof that every file exists elsewhere: byte-identical in the main checkout as a different file (by device and inode, so not a link, hard link or mount of anything about to be deleted), or byte-identical to the blob Git reads back for that path in HEAD (`cat-file --batch`) either as stored or with only a verified Git LF-to-CRLF checkout conversion, where HEAD is reachable from outside the worktree and is the only commit in the worktree's HEAD reflog, and any commit in its FETCH_HEAD or ORIG_HEAD is reachable from a branch or tag. Links or mount points anywhere in the worktree or its admin folder, unknown files in the admin folder, nested repos, staged changes, unfinished merges or rebases, locks, alternate data streams on files or folders, or Codex activity in the last two hours all block it.
 
 Read-only throughout: Git runs without optional locks, fsmonitor, filter commands (submodules not entered) or lazy fetching (needs Git 2.45+), and the scan runs in a child process so the hook reports on time even if a file system call hangs.
 

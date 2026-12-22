@@ -39,8 +39,8 @@
 // It deletes nothing; whoever deletes re-runs it for that worktree right before deleting.
 // "Can delete" needs positive proof that every file in the folder exists elsewhere:
 // byte-identical at the same path in the main checkout (a different file, not a hard link
-// or mount of it, outside the worktree and its Git admin folder), or byte-identical to the
-// blob at that path in HEAD (raw bytes, no filter or line-ending conversion), where HEAD
+// or mount of it, outside the worktree and its Git admin folder), or equal to the blob at
+// that path in HEAD (raw bytes or a proven LF -> CRLF checkout only), where HEAD
 // is reachable from a branch, remote branch or tag outside the worktree and every commit
 // in the worktree's HEAD reflog (both sides of each entry) is HEAD. Anything else blocks
 // it and is named: a file only here (dependency folders included); a link or unknown
@@ -458,9 +458,46 @@ function mountInside(dir) {
   return '';
 }
 
+// Only a Git-recognized LF -> CRLF checkout can use the second comparison. Query
+// metadata once, only on a raw mismatch. Neither command runs conversion drivers.
+function crlfCheckouts(g) {
+  const auto = g(['config', '--type=bool-or-str', '--default', 'false', '--get', 'core.autocrlf']).trim() === 'true';
+  const paths = new Set();
+  for (const row of g(['ls-files', '--eol', '-z']).split('\0')) {
+    const tab = row.indexOf('\t');
+    if (tab < 0) continue;
+    const m = /^i\/lf +w\/crlf +attr\/(.*)$/.exec(row.slice(0, tab));
+    if (!m) continue;
+    const attr = m[1].trimEnd();
+    if (/^text(=auto)? eol=crlf$/.test(attr) || (auto && /^(text(=auto)?)?$/.test(attr))) {
+      paths.add(row.slice(tab + 1));
+    }
+  }
+  if (paths.size) {
+    // --eol omits other transforms. Even "unset" can mean a driver literally named unset.
+    const attrs = g(['check-attr', '-z', '--stdin', '--all'], [...paths].join('\0') + '\0').split('\0');
+    for (let i = 0; i < attrs.length - 1; i += 3) {
+      if (['filter', 'ident', 'working-tree-encoding'].includes(attrs[i + 1])) paths.delete(attrs[i]);
+    }
+  }
+  return paths;
+}
+
+// Reconstruct from HEAD, never normalize the disk file or decode its bytes as text.
+function matchesCrlf(abs, blob, deadline) {
+  if (blob.includes(0) || blob.includes(13) || !blob.includes(10)) return false;
+  const checkout = Buffer.allocUnsafe(blob.length * 2);
+  let n = 0;
+  for (const byte of blob) {
+    if (byte === 10) checkout[n++] = 13;
+    checkout[n++] = byte;
+  }
+  return fileEquals(abs, checkout.subarray(0, n), deadline);
+}
+
 // Proof that deleting the worktree loses nothing. Returns { reason } when not proven,
-// else { newest, size } (latest file change in it, total bytes). Throws OutOfTime.
-/** @returns {{ reason: string, newest?: undefined, size?: undefined } | { reason?: undefined, newest: number, size: number }} */
+// else the latest file change, total bytes and count of proven CRLF checkouts. Throws OutOfTime.
+/** @returns {{ reason: string, newest?: undefined, size?: undefined } | { reason?: undefined, newest: number, size: number, crlfCount: number }} */
 function proveDisposable(r, deadline) {
   const g = (args, input) => git(r.wt, args, deadline, input);
   const line = (x) => x.replace(/\r?\n$/, '');
@@ -521,7 +558,7 @@ function proveDisposable(r, deadline) {
     if (e instanceof OutOfTime) throw e;
     return { reason: e && e.status === 1 ? '有暂存了还没提交的改动' : `暂存区没查成：${errText(e)}` };
   }
-  // Every file: identical in the main checkout, or identical to HEAD's blob at that path.
+  // Every file: identical in the main checkout, or reproducible from HEAD at that path.
   const tree = new Map();
   for (const ent of g(['ls-tree', '-r', '-z', '--full-tree', 'HEAD']).split('\0')) {
     const tab = ent.indexOf('\t');
@@ -547,9 +584,10 @@ function proveDisposable(r, deadline) {
     if (t && (t.mode === '100644' || t.mode === '100755')) { toHash.push({ ...f, oid: t.oid }); continue; }
     return { reason: `${f.rel} 只在这个工作树里，主目录和提交里都没有一样的` };
   }
+  let crlfCount = 0;
   if (toHash.length) {
-    // Each must equal, byte for byte, the blob Git reads back now (as stored: no filter, ident
-    // or line-ending conversion, no lazy fetch). Only object ids go to Git, never paths.
+    // Always read raw blobs by object id. No filters, ident expansion or lazy fetch.
+    let crlfPaths;
     const out = gitRaw(r.wt, ['cat-file', '--batch'], deadline, toHash.map((f) => f.oid).join('\n') + '\n');
     let pos = 0;
     for (const f of toHash) {
@@ -559,7 +597,13 @@ function proveDisposable(r, deadline) {
       if (!m) return { reason: `${f.rel} 在提交里的内容 Git 读不出来（${head || '没有输出'}）` };
       const size = Number(m[1]), blob = out.subarray(nl + 1, nl + 1 + size);
       pos = nl + 1 + size + 1;
-      if (blob.length !== size || !fileEquals(f.abs, blob, deadline)) return { reason: `${f.rel} 和提交里的版本不一样，主目录也没有一样的` };
+      if (blob.length !== size) return { reason: `${f.rel} 在提交里的内容不完整` };
+      if (fileEquals(f.abs, blob, deadline)) continue;
+      crlfPaths ??= crlfCheckouts(g);
+      if (!crlfPaths.has(f.rel) || !matchesCrlf(f.abs, blob, deadline)) {
+        return { reason: `${f.rel} 和提交里的版本不一样，主目录也没有一样的` };
+      }
+      crlfCount++;
     }
   }
   if (WIN) {
@@ -569,7 +613,7 @@ function proveDisposable(r, deadline) {
       if (ads.failed) return { reason: `附加数据流没查成：${ads.failed}` };
     }
   }
-  return { newest: walk.newest, size: walk.size };
+  return { newest: walk.newest, size: walk.size, crlfCount };
 }
 
 // NTFS alternate data streams other than the download mark, on files and on folders
@@ -623,7 +667,10 @@ function verifyOne(r, scanActivity, deadline) {
     const proof = proveDisposable(r, deadline);
     if (proof.reason !== undefined) { r.verdict = { ok: false, why: proof.reason }; return; }
     if (Date.now() - proof.newest < IDLE_MS) { r.verdict = { ok: false, why: `里面有 ${IDLE_MS / 3600000} 小时内改过的文件` }; return; }
-    r.verdict = { ok: true, why: '每个文件在主目录或提交里都有一样的一份，Codex 最近没碰过它' };
+    const files = proof.crlfCount
+      ? `每个文件都能从主目录或提交还原，其中 ${proof.crlfCount} 个文件按 Git 设置从 LF 换成了 CRLF`
+      : '每个文件在主目录或提交里都有一样的一份';
+    r.verdict = { ok: true, why: files + '，Codex 最近没碰过它' };
   } catch (e) {
     r.verdict = { ok: false, why: e instanceof OutOfTime ? '时间到了，没核完' : `核对出错：${errText(e)}` };
   }
