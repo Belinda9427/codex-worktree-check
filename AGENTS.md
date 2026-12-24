@@ -13,6 +13,7 @@ Claude、Codex、Gemini 共用这一份，Claude 通过 `CLAUDE.md` 引入。
 | `src/codex-worktree-check.js` | 脚本本体，单文件、没有依赖，用户直接复制到 `~/.claude/hooks/` |
 | `tests/codex-worktree-check.test.js` | 用 `node:test` 写的测试，在 `tests/fixtures/` 下建真实仓库（不进 Git） |
 | `.github/workflows/ci.yml` | 推送和合并请求时，在 Windows、Linux 上跑类型检查和测试 |
+| `.githooks/commit-msg` | 提交说明钩子：Claude Code 提交时调用户层装好的提交关口，改了代码的提交说明里要有 Red／Green 或 No-Test。每个克隆设一次 `git config core.hooksPath .githooks`；测试在 `tests/commit-msg-hook.test.js` |
 
 ## 规则
 
