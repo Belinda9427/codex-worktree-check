@@ -8,6 +8,7 @@
 //   H4 without CLAUDECODE=1 the gate is not run and the commit is made;
 //   H5 no gate script → the commit is made;
 //   H6 the gate fails some other way (exit 1) → the commit is made, with one warning line.
+//   H7 GIT_DIR inherited from outside does not send the sample repositories' git to another repository.
 // Each case commits in a throwaway repository under tests/fixtures/ that uses this repository's hook, with
 // HOME pointing at a throwaway folder that holds a stand-in gate script.
 'use strict';
@@ -130,4 +131,23 @@ test('H6 gate fails another way (exit 1) → commit made with one warning line',
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.count, 2);
   assert.match(r.stderr, /退出码 1/);
+});
+
+test('H7 inherited GIT_DIR leaves another repository alone', () => {
+  const decoy = path.join(FIX, `${String(++n).padStart(2, '0')}-decoy`);
+  fs.rmSync(decoy, { recursive: true, force: true });
+  fs.mkdirSync(decoy, { recursive: true });
+  git(decoy, 'init', '-q');
+  const config = path.join(decoy, '.git', 'config');
+  const before = fs.readFileSync(config, 'utf8');
+  const saved = process.env.GIT_DIR;
+  process.env.GIT_DIR = path.join(decoy, '.git');
+  try {
+    const s = setup('inherited-git-dir', true);
+    const r = commit(s, { claude: true, stubExit: 0 });
+    assert.strictEqual(r.count, 2, r.stderr);
+  } finally {
+    if (saved === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = saved;
+  }
+  assert.strictEqual(fs.readFileSync(config, 'utf8'), before, 'decoy .git/config unchanged');
 });
