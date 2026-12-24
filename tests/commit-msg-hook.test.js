@@ -28,9 +28,18 @@ fs.writeFileSync(process.env.STUB_LOG, fs.readFileSync(process.argv[2], 'utf8'))
 process.exit(Number(process.env.STUB_EXIT || 0));
 `;
 
+// Inherited GIT_* variables (GIT_DIR, GIT_CONFIG_*, ...) would point the sample repositories' git at another
+// repository; every git call here runs without them.
+function cleanEnv() {
+  /** @type {NodeJS.ProcessEnv} */
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (/^GIT_/i.test(k)) delete env[k];
+  return env;
+}
+
 function git(cwd, ...args) {
   return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', '-C', cwd, ...args],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: cleanEnv() });
 }
 
 let n = 0;
@@ -67,8 +76,7 @@ function setup(name, withGate) {
 function commit(s, opts) {
   const { claude, stubExit } = opts;
   /** @type {NodeJS.ProcessEnv} */
-  const env = { ...process.env, HOME: s.home, USERPROFILE: s.home, STUB_LOG: s.log, STUB_EXIT: String(stubExit ?? 0) };
-  for (const k of Object.keys(env)) if (/^GIT_/.test(k)) delete env[k];
+  const env = { ...cleanEnv(), HOME: s.home, USERPROFILE: s.home, STUB_LOG: s.log, STUB_EXIT: String(stubExit ?? 0) };
   if (claude) env.CLAUDECODE = '1'; else delete env.CLAUDECODE;
   const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', s.repo, 'commit', '-q', '-m', 'add a', '-m', 'body line'],
     { encoding: 'utf8', env });
