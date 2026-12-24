@@ -1,0 +1,30 @@
+#!/bin/sh
+# commit-msg: the commit gate.
+#
+# When Claude Code makes the commit (CLAUDECODE=1) and the gate is installed at ~/.claude/hooks/commit-gate.js, a
+# commit that stages code must say how it was tested: a "Red:" line and a "Green:" line, or a "No-Test:" line with
+# the reason. Commits made by people, by CI, or on machines without the gate are not checked.
+#
+# The gate exits 2 to reject the commit, and this hook then exits 1. Any other non-zero exit of node (node not
+# found, node failing before the gate runs) lets the commit through with one warning line.
+#
+# Turn it on once per clone: git config core.hooksPath .githooks
+# Keep LF line endings and mark the file executable in Git (git update-index --chmod=+x .githooks/commit-msg).
+
+commit_gate() {
+  [ "$CLAUDECODE" = "1" ] || return 0
+  commit_gate_script="$HOME/.claude/hooks/commit-gate.js"
+  [ -f "$commit_gate_script" ] || return 0
+  # Git for Windows: give node a Windows path; with MSYS_NO_PATHCONV=1 it would get a POSIX one it cannot open
+  if command -v cygpath >/dev/null 2>&1; then
+    commit_gate_win=$(cygpath -m "$commit_gate_script" 2>/dev/null) && commit_gate_script=$commit_gate_win
+  fi
+  node "$commit_gate_script" "$1"
+  commit_gate_status=$?
+  [ "$commit_gate_status" -eq 2 ] && return 1
+  [ "$commit_gate_status" -eq 0 ] || echo "⚠ 提交关口这次没能检查：node 退出码 $commit_gate_status" >&2
+  return 0
+}
+
+commit_gate "$1" || exit 1
+exit 0

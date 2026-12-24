@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test tests/codex-worktree-check.test.js",
+    "test": "node --test --test-concurrency=1 tests/codex-worktree-check.test.js tests/commit-msg-hook.test.js",
     "typecheck": "tsc -p ."
   },
   "devDependencies": {
